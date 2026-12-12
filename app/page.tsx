@@ -1,20 +1,22 @@
 "use client";
 import { useEffect, useMemo, useState } from "react";
 import { DEFAULTS, Config } from "@/lib/config";
-import { detect, Data } from "@/lib/detect";
+import { detect, Data, Signal } from "@/lib/detect";
 
 const PRELOAD = ["tiangolo/fastapi", "ClickHouse/ClickHouse", "langchain-ai/langchain"];
 type Item = { status: "open" | "approved" | "snoozed" | "overridden"; draft?: string };
 type Queue = "High" | "Watchlist" | "Noise";
 type Tab = Queue | "Resolved";
-const GROUP: Record<string, string> = { approved: "Approved and sent", snoozed: "Snoozed", overridden: "Overridden (false positives)" };
-const ORDER = ["approved", "snoozed", "overridden"];
+const QUEUES: Queue[] = ["High", "Watchlist", "Noise"];
+const LABEL: Record<Tab, string> = { High: "High-Priority", Watchlist: "Medium", Noise: "Low-Priority", Resolved: "Closed" };
 const COLOR: Record<Queue, string> = { High: "var(--high)", Watchlist: "var(--watch)", Noise: "var(--noise)" };
 const TYPE: Record<string, string> = { churn: "Contributor churn", bottleneck: "Bottleneck", regression: "Regression" };
+const GROUP: Record<string, string> = { approved: "Approved and sent", snoozed: "Snoozed", overridden: "Overridden (false positives)" };
+const ORDER = ["approved", "snoozed", "overridden"];
 const SLIDERS: [keyof Config, string, number, number, number][] = [
   ["slaDays", "Churn SLA (days)", 1, 30, 1], ["minPriorMerged", "Min prior merged PRs", 1, 10, 1], ["maxPriorMerged", "Maintainer cutoff (merged PRs)", 5, 100, 5],
   ["bottleneckRatio", "Bottleneck ratio", 1, 4, 0.1], ["regressionRatio", "Regression ratio", 1, 5, 0.5],
-  ["highScore", "High score cutoff", 50, 95, 5], ["watchScore", "Watchlist cutoff", 10, 60, 5],
+  ["highScore", "High-Priority cutoff", 50, 95, 5], ["watchScore", "Medium cutoff", 10, 60, 5],
 ];
 
 function weekly(d: Data, weeks = 8) {
@@ -22,10 +24,22 @@ function weekly(d: Data, weeks = 8) {
   d.prs.forEach((p) => { const w = Math.floor((now - Date.parse(p.created)) / (7 * 864e5)); if (w >= 0 && w < weeks) a[weeks - 1 - w]++; });
   return a;
 }
-function Spark({ v }: { v: number[] }) {
+function Spark({ v, tall }: { v: number[]; tall?: boolean }) {
   const m = Math.max(...v, 1);
-  return (<svg className="spark" viewBox={`0 0 ${v.length * 14} 40`} role="img" aria-label={`PRs opened per week: ${v.join(", ")}`}>
+  return (<svg className={`spark ${tall ? "tall" : ""}`} viewBox={`0 0 ${v.length * 14} 40`} preserveAspectRatio="none" role="img" aria-label={`PRs opened per week: ${v.join(", ")}`}>
     {v.map((x, i) => <rect key={i} x={i * 14 + 2} width={10} y={40 - (x / m) * 38} height={Math.max((x / m) * 38, 1)} rx={2} />)}</svg>);
+}
+function Donut({ parts, total }: { parts: { v: number; c: string }[]; total: number }) {
+  const r = 40, C = 2 * Math.PI * r; let off = 0;
+  return (<svg className="donut" viewBox="0 0 100 100" role="img" aria-label="Signals by priority">
+    <circle cx="50" cy="50" r={r} fill="none" stroke="var(--soft)" strokeWidth="14" />
+    {parts.map((p, i) => { const len = total ? (p.v / total) * C : 0; const el = <circle key={i} cx="50" cy="50" r={r} fill="none" stroke={p.c} strokeWidth="14" strokeDasharray={`${len} ${C - len}`} strokeDashoffset={-off} transform="rotate(-90 50 50)" />; off += len; return el; })}
+    <text x="50" y="55" textAnchor="middle" className="donut-n">{total}</text></svg>);
+}
+function HBars({ rows }: { rows: { label: string; v: number }[] }) {
+  const m = Math.max(...rows.map((r) => r.v), 1);
+  return (<div>{rows.map((r) => (<div className="hb" key={r.label}><span className="lab" title={r.label}>{r.label}</span>
+    <span className="track"><i style={{ width: `${(r.v / m) * 100}%` }} /></span><b>{r.v}</b></div>))}</div>);
 }
 
 export default function Home() {
@@ -36,7 +50,8 @@ export default function Home() {
   const [items, setItems] = useState<Record<string, Item>>({});
   const [tab, setTab] = useState<Tab>("High");
   const [sel, setSel] = useState<string | null>(null);
-  const [repoFilter, setRepoFilter] = useState<string | null>(null);
+  const [openRepo, setOpenRepo] = useState<string | null>(null);
+  const [typeFilter, setTypeFilter] = useState<string | null>(null);
   const [repoInput, setRepoInput] = useState("");
   const [hook, setHook] = useState("");
   const [msg, setMsg] = useState("");
@@ -60,24 +75,32 @@ export default function Home() {
   }, []);
   useEffect(() => { try { localStorage.setItem("items", JSON.stringify(items)); } catch {} }, [items]);
   useEffect(() => { try { localStorage.setItem("hook", hook); } catch {} }, [hook]);
-
   useEffect(() => { try { const t = localStorage.getItem("theme"); setDark(t ? t === "dark" : window.matchMedia("(prefers-color-scheme: dark)").matches); } catch {} }, []);
   useEffect(() => { document.documentElement.dataset.theme = dark ? "dark" : "light"; }, [dark]);
   const toggleTheme = () => { const n = !dark; setDark(n); try { localStorage.setItem("theme", n ? "dark" : "light"); } catch {} };
 
+  const openWs = (repo: string, q: Tab = "High", id: string | null = null) => { setOpenRepo(repo); setTab(q); setSel(id); setTypeFilter(null); setMsg(""); };
+  const closeWs = () => { setOpenRepo(null); setSel(null); setTypeFilter(null); setMsg(""); };
+  useEffect(() => {
+    const k = (e: KeyboardEvent) => { if (e.key === "Escape") closeWs(); };
+    window.addEventListener("keydown", k); document.body.style.overflow = openRepo ? "hidden" : "";
+    return () => window.removeEventListener("keydown", k);
+  }, [openRepo]);
+
   const signals = useMemo(() => Object.values(data).flatMap((d) => detect(d, cfg)).sort((a, b) => b.score - a.score), [data, cfg]);
   const status = (id: string) => items[id]?.status || "open";
-  const scoped = repoFilter ? signals.filter((s) => s.repo === repoFilter) : signals;
-  const count = (q: Queue) => scoped.filter((s) => s.queue === q && status(s.id) === "open").length;
-  const resolved = scoped.filter((s) => status(s.id) !== "open").sort((a, b) => ORDER.indexOf(status(a.id)) - ORDER.indexOf(status(b.id)));
-  const shown = tab === "Resolved" ? resolved : scoped.filter((s) => s.queue === tab && status(s.id) === "open");
+  const scoped = openRepo ? signals.filter((s) => s.repo === openRepo) : signals;
+  const typed = typeFilter ? scoped.filter((s) => s.type === typeFilter) : scoped;
+  const count = (q: Queue) => typed.filter((s) => s.queue === q && status(s.id) === "open").length;
+  const resolved = typed.filter((s) => status(s.id) !== "open").sort((a, b) => ORDER.indexOf(status(a.id)) - ORDER.indexOf(status(b.id)));
+  const shown = tab === "Resolved" ? resolved : typed.filter((s) => s.queue === tab && status(s.id) === "open");
   const cur = shown.find((s) => s.id === sel) || null;
   const st = cur ? items[cur.id] || { status: "open" as const } : null;
   const setItem = (id: string, p: Partial<Item>) => setItems((m) => ({ ...m, [id]: { ...(m[id] ?? { status: "open" as const }), ...p } }));
-  const finish = (id: string, s: "snoozed" | "overridden", title: string) => { setItem(id, { status: s }); setNote(`${s === "snoozed" ? "Snoozed" : "Overridden"}: ${title}. Moved to Resolved.`); setSel(null); };
-  const awaiting = signals.filter((s) => s.queue !== "Noise" && status(s.id) === "open").length;
-  const approved = signals.filter((s) => status(s.id) === "approved").length;
-  const total = Math.max(signals.length, 1);
+  const finish = (id: string, s: "snoozed" | "overridden", title: string) => { setItem(id, { status: s }); setNote(`${s === "snoozed" ? "Snoozed" : "Overridden"}: ${title}. Moved to Closed.`); setSel(null); };
+  const openSigs = signals.filter((s) => status(s.id) === "open");
+  const closedCount = signals.length - openSigs.length;
+  const week = Object.values(data).reduce<number[]>((a, d) => weekly(d).map((x, i) => x + a[i]), Array(8).fill(0));
 
   async function approve() {
     if (!cur) return;
@@ -85,100 +108,116 @@ export default function Home() {
     const r = await fetch("/api/dispatch", { method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ webhookUrl: hook, text: st?.draft ?? cur.draft, id: cur.id, link: cur.link }) });
     const j = await r.json();
-    if (r.ok) { setItem(cur.id, { status: "approved" }); setNote(`Approved and sent: ${cur.title}. Moved to Resolved.`); setSel(null); setMsg(""); } else setMsg(j.error || "Failed to send");
+    if (r.ok) { setItem(cur.id, { status: "approved" }); setNote(`Approved and sent: ${cur.title}. Moved to Closed.`); setSel(null); setMsg(""); } else setMsg(j.error || "Failed to send");
   }
+
+  const themeBtn = <button className="theme" onClick={toggleTheme} aria-label="Switch between light and dark mode">{dark ? "Light mode" : "Dark mode"}</button>;
+  const sliders = (<div className="sliders">{SLIDERS.map(([k, label, min, max, step]) => (
+    <label key={k}>{label}: <b>{cfg[k]}</b><input type="range" min={min} max={max} step={step} value={cfg[k]} onChange={(e) => setCfg({ ...cfg, [k]: Number(e.target.value) })} /></label>))}</div>);
+  const row = (s: Signal, i: number) => (
+    <div key={s.id}>{tab === "Resolved" && (i === 0 || status(shown[i - 1].id) !== status(s.id)) && <h2 className="grp">{GROUP[status(s.id)]}</h2>}
+      <button className={`item ${s.queue} ${sel === s.id ? "sel" : ""}`} onClick={() => { setSel(s.id); setMsg(""); }}>
+        <span className={`score ${s.queue}`}>{s.score}</span><span className="t">{s.title}</span><br />
+        <span className="muted">{TYPE[s.type]} | </span><span className={`status ${status(s.id)}`}>{status(s.id)}</span>
+        <div className="bar"><i style={{ width: `${s.score}%`, background: COLOR[s.queue] }} /></div>
+      </button></div>);
+  const detail = !cur || !st ? <p className="muted">Select a signal to see why it fired and review the drafted message.</p> : (<>
+    <h2>{cur.title}</h2>
+    <div className="bar" style={{ marginBottom: 10 }}><i style={{ width: `${cur.score}%`, background: COLOR[cur.queue] }} /></div>
+    <p className="muted">Score {cur.score} of 100 | {LABEL[cur.queue]} queue. Why it fired (exact math):</p><pre>{cur.math}</pre>
+    <p className="muted"><a href={cur.link} target="_blank" rel="noreferrer">Open on GitHub</a> | Status: {st.status}</p>
+    <label className="muted">Drafted message (editable)</label>
+    <textarea value={st.draft ?? cur.draft} onChange={(e) => setItem(cur.id, { draft: e.target.value })} />
+    <label className="muted" style={{ display: "block", marginTop: 12 }}>Send to (webhook URL, https only)</label>
+    <input type="text" aria-label="Webhook URL" placeholder="https://webhook.site/your-id or a Slack webhook" value={hook} onChange={(e) => setHook(e.target.value)} />
+    {st.status === "open" ? (<div className="row">
+      <button className="primary" disabled={!hook} onClick={approve}>Approve and send</button>
+      <button onClick={() => finish(cur.id, "snoozed", cur.title)}>Snooze</button>
+      <button onClick={() => finish(cur.id, "overridden", cur.title)}>Override (false positive)</button>
+    </div>) : (<div className="row"><button onClick={() => { setItem(cur.id, { status: "open" }); setNote(`Reopened: ${cur.title}.`); setSel(null); }}>Reopen</button></div>)}
+    {!hook && st.status === "open" && <p className="muted">Add a webhook URL above to enable sending.</p>}
+    {msg && <p className="muted">{msg}</p>}
+  </>);
+  const d = openRepo ? data[openRepo] : null;
 
   return (<>
     <header className="top"><div className="wrap">
-      <div className="titlebar"><h1>Open-source triage engine</h1><button className="theme" onClick={toggleTheme} aria-label="Switch between light and dark mode">{dark ? "Light mode" : "Dark mode"}</button></div>
-      <p>Detects contributor churn, review bottlenecks, and post-release regressions. Nothing is sent until you approve it.</p>
+      <div className="titlebar"><div><h1>Open-source triage engine</h1>
+        <p>Detects contributor churn, review bottlenecks, and post-release regressions. Nothing is sent until you approve it.</p></div>{themeBtn}</div>
       <div className="tools">
         <input type="text" aria-label="Repository" placeholder="Analyze a repo: owner/repo" value={repoInput} onChange={(e) => setRepoInput(e.target.value)}
           onKeyDown={(e) => { if (e.key === "Enter" && repoInput.trim()) { load(repoInput.trim()); setRepoInput(""); } }} />
-        <button onClick={() => { if (repoInput.trim()) { load(repoInput.trim()); setRepoInput(""); } }}>Analyze repo</button>
+        <button className="go" onClick={() => { if (repoInput.trim()) { load(repoInput.trim()); setRepoInput(""); } }}>Analyze repo</button>
       </div>
     </div></header>
 
     <main className="wrap">
       <div className="kpis">
+        <div className="kpi"><b>{Object.keys(data).length}</b><span>Repos monitored</span></div>
         <div className="kpi"><b>{signals.length}</b><span>Signals detected</span></div>
-        <div className="kpi k-high"><b>{signals.filter((s) => s.queue === "High" && status(s.id) === "open").length}</b><span>High priority (open)</span></div>
-        <div className="kpi k-watch"><b>{awaiting}</b><span>Awaiting your review</span></div>
-        <div className="kpi k-ok"><b>{approved}</b><span>Approved and sent</span></div>
+        <div className="kpi k-high"><b>{openSigs.filter((s) => s.queue === "High").length}</b><span>High-Priority (open)</span></div>
+        <div className="kpi k-watch"><b>{openSigs.filter((s) => s.queue !== "Noise").length}</b><span>Awaiting your review</span></div>
+        <div className="kpi k-low"><b>{closedCount}</b><span>Closed</span></div>
+      </div>
+      <p className="muted">{loading.length ? `Loading ${loading.join(", ")}... ` : ""}{note}</p>
+      {Object.entries(errors).map(([r, e]) => <p key={r} className="err">{r}: {e}</p>)}
+
+      <div className="cards3">
+        <div className="panel"><h2>Priority mix</h2><div className="donutrow">
+          <Donut total={signals.length} parts={QUEUES.map((q) => ({ v: signals.filter((s) => s.queue === q).length, c: COLOR[q] }))} />
+          <div className="legend">{QUEUES.map((q) => <span key={q}><span className="dot" style={{ background: COLOR[q] }} />{LABEL[q]}: {signals.filter((s) => s.queue === q).length}</span>)}</div></div></div>
+        <div className="panel"><h2>Signals by type</h2><HBars rows={Object.keys(TYPE).map((t) => ({ label: TYPE[t], v: signals.filter((s) => s.type === t).length }))} /></div>
+        <div className="panel"><h2>Signals by repo</h2><HBars rows={Object.values(data).map((x) => ({ label: x.repo, v: signals.filter((s) => s.repo === x.repo).length }))} /></div>
+      </div>
+      <div className="cards2">
+        <div className="panel"><h2>PR activity across repos (last 8 weeks, fetched sample)</h2><Spark v={week} tall /></div>
+        <div className="panel"><h2>Top open signals</h2>
+          {openSigs.length === 0 && <p className="muted">No open signals right now.</p>}
+          {openSigs.slice(0, 4).map((s) => (<button key={s.id} className={`item ${s.queue}`} onClick={() => openWs(s.repo, s.queue, s.id)}>
+            <span className={`score ${s.queue}`}>{s.score}</span><span className="t">{s.title}</span><br /><span className="muted">{s.repo} | {TYPE[s.type]}</span></button>))}</div>
       </div>
 
-      <div className="panel">
-        <h2>Queue mix</h2>
-        <div className="stack" role="img" aria-label="Share of signals by queue">
-          {(["High", "Watchlist", "Noise"] as Queue[]).map((q) => <i key={q} style={{ width: `${(signals.filter((s) => s.queue === q).length / total) * 100}%`, background: COLOR[q] }} />)}
-        </div>
-        <div className="legend">{(["High", "Watchlist", "Noise"] as Queue[]).map((q) => <span key={q}><span className="dot" style={{ background: COLOR[q] }} />{q}: {signals.filter((s) => s.queue === q).length}</span>)}</div>
-        <p className="muted" style={{ margin: "8px 0 0" }}>
-          {loading.length ? `Loading ${loading.join(", ")}... ` : ""}{note}
-        </p>
-        {Object.entries(errors).map(([r, e]) => <p key={r} className="err">{r}: {e}</p>)}
-      </div>
-
-      <div className="repos">
-        {Object.values(data).map((d) => {
-          const mine = signals.filter((s) => s.repo === d.repo);
-          return (
-            <button key={d.repo} className={`repo ${repoFilter === d.repo ? "on" : ""}`} onClick={() => { setRepoFilter(repoFilter === d.repo ? null : d.repo); setSel(null); setMsg(""); }}>
-              <h3>{d.repo}</h3>
-              <div className="stats"><span><b>{mine.length}</b> signals</span><span><b>{d.prs.length}</b> PRs</span>
-                {d.health && <span><b>{d.health.stars.toLocaleString()}</b> stars</span>}</div>
-              {d.health?.scorecard != null && (<><span className="muted">OpenSSF Scorecard {d.health.scorecard}/10</span>
-                <div className="meter"><i style={{ width: `${d.health.scorecard * 10}%` }} /></div></>)}
-              <span className="muted">PRs opened per week (last 8, from fetched sample)</span>
-              <Spark v={weekly(d)} />
-              <div className="chips">{Object.keys(TYPE).map((t) => { const n = mine.filter((s) => s.type === t).length; return n ? <span key={t} className="chip">{TYPE[t]} {n}</span> : null; })}</div>
-            </button>);
-        })}
-      </div>
-      {repoFilter && <p className="muted">Showing signals for {repoFilter}. Click the card again to show all repos.</p>}
-
-      <details className="panel"><summary>Tune thresholds</summary>
-        <div className="sliders">
-          {SLIDERS.map(([k, label, min, max, step]) => (
-            <label key={k}>{label}: <b>{cfg[k]}</b>
-              <input type="range" min={min} max={max} step={step} value={cfg[k]} onChange={(e) => setCfg({ ...cfg, [k]: Number(e.target.value) })} /></label>))}
-        </div>
-      </details>
-
-      <div className="grid">
-        <div>
-          <div className="tabs">{(["High", "Watchlist", "Noise", "Resolved"] as Tab[]).map((q) => (
-            <button key={q} className={tab === q ? "on" : ""} onClick={() => { setTab(q); setSel(null); setMsg(""); }}>{q} ({q === "Resolved" ? resolved.length : count(q)})</button>))}</div>
-          {shown.length === 0 && <p className="muted">{tab === "Resolved" ? "Nothing resolved yet. Approved, snoozed, and overridden signals appear here." : "No open signals in this queue. Loosen a threshold or analyze another repo."}</p>}
-          {tab === "Resolved" && resolved.length > 0 && <button onClick={() => { setItems({}); setSel(null); }}>Clear resolved history</button>}
-          {shown.map((s, i) => (
-            <div key={s.id}>{tab === "Resolved" && (i === 0 || status(shown[i - 1].id) !== status(s.id)) && <h2 className="grp">{GROUP[status(s.id)]}</h2>}<button className={`item ${s.queue} ${sel === s.id ? "sel" : ""}`} onClick={() => { setSel(s.id); setMsg(""); }}>
-              <span className={`score ${s.queue}`}>{s.score}</span><span className="t">{s.title}</span><br />
-              <span className="muted">{s.repo} | {TYPE[s.type]} | </span><span className={`status ${status(s.id)}`}>{status(s.id)}</span>
-              <div className="bar"><i style={{ width: `${s.score}%`, background: COLOR[s.queue] }} /></div>
-            </button></div>))}
-        </div>
-
-        <div className="panel">
-          {!cur || !st ? <p className="muted">Select a signal to see why it fired and review the drafted message.</p> : (<>
-            <h2>{cur.title}</h2>
-            <div className="bar" style={{ marginBottom: 10 }}><i style={{ width: `${cur.score}%`, background: COLOR[cur.queue] }} /></div>
-            <p className="muted">Score {cur.score} of 100 | {cur.queue} queue. Why it fired (exact math):</p><pre>{cur.math}</pre>
-            <p className="muted"><a href={cur.link} target="_blank" rel="noreferrer">Open on GitHub</a> | Status: {st.status}</p>
-            <label className="muted">Drafted message (editable)</label>
-            <textarea value={st.draft ?? cur.draft} onChange={(e) => setItem(cur.id, { draft: e.target.value })} />
-            <label className="muted" style={{ display: "block", marginTop: 12 }}>Send to (webhook URL, https only)</label>
-            <input type="text" className="hookin" aria-label="Webhook URL" placeholder="https://webhook.site/your-id or a Slack webhook" value={hook} onChange={(e) => setHook(e.target.value)} />
-            {st.status === "open" ? (<div className="row">
-              <button className="primary" disabled={!hook} onClick={approve}>Approve and send</button>
-              <button onClick={() => finish(cur.id, "snoozed", cur.title)}>Snooze</button>
-              <button onClick={() => finish(cur.id, "overridden", cur.title)}>Override (false positive)</button>
-            </div>) : (<div className="row"><button onClick={() => { setItem(cur.id, { status: "open" }); setNote(`Reopened: ${cur.title}.`); setSel(null); }}>Reopen</button></div>)}
-            {!hook && st.status === "open" && <p className="muted">Add a webhook URL above to enable sending.</p>}
-            {msg && <p className="muted">{msg}</p>}
-          </>)}
-        </div>
-      </div>
+      <h2 className="sec">Repositories</h2>
+      <div className="repos">{Object.values(data).map((x) => {
+        const mine = signals.filter((s) => s.repo === x.repo);
+        return (<button key={x.repo} className="repo" onClick={() => openWs(x.repo)}>
+          <h3>{x.repo}</h3>
+          <div className="stats"><span><b>{mine.length}</b> signals</span><span><b>{x.prs.length}</b> PRs</span>{x.health && <span><b>{x.health.stars.toLocaleString()}</b> stars</span>}</div>
+          {x.health?.scorecard != null && (<><span className="muted">OpenSSF Scorecard {x.health.scorecard}/10</span><div className="meter"><i style={{ width: `${x.health.scorecard * 10}%` }} /></div></>)}
+          <Spark v={weekly(x)} />
+          <div className="chips">{Object.keys(TYPE).map((t) => { const n = mine.filter((s) => s.type === t).length; return n ? <span key={t} className="chip">{TYPE[t]} {n}</span> : null; })}</div>
+          <span className="open">Open signals view</span></button>);
+      })}</div>
+      <details className="panel"><summary>Tune thresholds</summary>{sliders}</details>
     </main>
+
+    {d && (<div className="ws" role="dialog" aria-label={`${d.repo} signals`}>
+      <div className="wsbar"><button className="back" onClick={closeWs}>Back to dashboard</button><b>{d.repo}</b>{themeBtn}</div>
+      <div className="wsbody">
+        <aside className="side">
+          <div className="name">{d.repo}</div>
+          <div className="stats" style={{ marginTop: 6 }}><span><b>{d.prs.length}</b> PRs</span>{d.health && <span><b>{d.health.stars.toLocaleString()}</b> stars</span>}</div>
+          {d.health?.scorecard != null && <><span className="muted">OpenSSF Scorecard {d.health.scorecard}/10</span><div className="meter"><i style={{ width: `${d.health.scorecard * 10}%` }} /></div></>}
+          <h3>Queues</h3>
+          <nav className="nav">{(["High", "Watchlist", "Noise", "Resolved"] as Tab[]).map((q) => (
+            <button key={q} className={tab === q ? "on" : ""} onClick={() => { setTab(q); setSel(null); setMsg(""); }}>
+              <span>{LABEL[q]}</span><b>{q === "Resolved" ? resolved.length : count(q)}</b></button>))}</nav>
+          <h3>Signal type</h3>
+          <div className="chips"><button className={!typeFilter ? "on" : ""} onClick={() => { setTypeFilter(null); setSel(null); }}>All</button>
+            {Object.keys(TYPE).map((t) => <button key={t} className={typeFilter === t ? "on" : ""} onClick={() => { setTypeFilter(t); setSel(null); }}>{TYPE[t]} ({scoped.filter((s) => s.type === t).length})</button>)}</div>
+          <h3>Thresholds (apply to all repos)</h3>{sliders}
+        </aside>
+        <section className="wsmain">
+          {note && <p className="flash">{note}</p>}
+          <div>
+            <h2>{LABEL[tab]} signals</h2>
+            {shown.length === 0 && <p className="muted">{tab === "Resolved" ? "Nothing closed yet. Approved, snoozed, and overridden signals appear here." : "No open signals in this queue. Loosen a threshold in the left panel."}</p>}
+            {tab === "Resolved" && resolved.length > 0 && <button onClick={() => { setItems({}); setSel(null); }}>Clear closed history</button>}
+            {shown.map(row)}
+          </div>
+          <div className="panel">{detail}</div>
+        </section>
+      </div>
+    </div>)}
   </>);
 }
