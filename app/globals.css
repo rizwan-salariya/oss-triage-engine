@@ -34,7 +34,7 @@ h2{font-size:15px;margin:0 0 10px;font-weight:650}h2.sec{margin:18px 0 10px;font
 .stats{display:flex;gap:14px;font-size:13px;color:var(--muted);margin-bottom:8px}.stats b{color:var(--ink);font-size:15px}
 .meter{height:7px;background:var(--soft);border-radius:4px;overflow:hidden;margin:3px 0 8px}.meter i{display:block;height:100%;background:var(--accent)}
 .chips{display:flex;gap:6px;flex-wrap:wrap;margin-top:6px}.chip{font-size:12px;padding:1px 9px;border-radius:10px;background:var(--soft);border:1px solid var(--line);color:var(--muted)}
-.open{color:var(--accent);font-size:13px;margin-top:8px;display:block}
+
 .item{display:block;width:100%;text-align:left;margin-bottom:8px;padding:10px 12px;border-left:4px solid var(--noise)}.item.High{border-left-color:var(--high)}.item.Watchlist{border-left-color:var(--watch)}
 .item.sel{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent)}.item .t{font-weight:600}
 .bar{height:5px;background:var(--soft);border-radius:3px;margin-top:7px;overflow:hidden}.bar i{display:block;height:100%}
@@ -55,3 +55,13 @@ a{color:var(--accent)}.row{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
 .wsmain{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.3fr);gap:16px;align-items:start}
 @media(max-width:1000px){.wsmain{grid-template-columns:1fr}}@media(max-width:760px){.wsbody{grid-template-columns:1fr}.side{position:static;max-height:none}}
 @media(prefers-reduced-motion:reduce){*{transition:none!important}}
+
+.wrap.wide{max-width:1400px}
+.dash{display:grid;grid-template-columns:7fr 3fr;gap:18px;align-items:start}@media(max-width:1000px){.dash{grid-template-columns:1fr}}
+.dr .repos,.dr .sliders{grid-template-columns:1fr}.dr h2.sec{margin-top:4px}
+.cards3{grid-template-columns:repeat(auto-fit,minmax(230px,1fr))}
+.chart{width:100%;height:auto;display:block}.chart .gl{stroke:var(--line);stroke-width:1}.chart .ax{fill:var(--muted);font-size:10px}.chart .val{fill:var(--ink);font-size:10px;font-weight:600}.chart .col{fill:var(--accent)}
+.hbax .ticks{display:flex;justify-content:space-between;color:var(--muted);font-size:11px;border-top:1px solid var(--line);padding-top:2px}
+.cta{color:var(--accent);font-size:13px;margin-top:8px;display:block}
+.wsbar b{flex:none}.wsflash{flex:1;font-size:13px;color:#e4dcff;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.wsmain{align-content:start}

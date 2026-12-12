@@ -24,10 +24,23 @@ function weekly(d: Data, weeks = 8) {
   d.prs.forEach((p) => { const w = Math.floor((now - Date.parse(p.created)) / (7 * 864e5)); if (w >= 0 && w < weeks) a[weeks - 1 - w]++; });
   return a;
 }
-function Spark({ v, tall }: { v: number[]; tall?: boolean }) {
-  const m = Math.max(...v, 1);
-  return (<svg className={`spark ${tall ? "tall" : ""}`} viewBox={`0 0 ${v.length * 14} 40`} preserveAspectRatio="none" role="img" aria-label={`PRs opened per week: ${v.join(", ")}`}>
-    {v.map((x, i) => <rect key={i} x={i * 14 + 2} width={10} y={40 - (x / m) * 38} height={Math.max((x / m) * 38, 1)} rx={2} />)}</svg>);
+const axisMax = (m: number) => {
+  if (m <= 10) return Math.max(2, 2 * Math.ceil(m / 2));
+  const p = 10 ** Math.floor(Math.log10(m)), f = m / p;
+  return (f <= 1 ? 1 : f <= 2 ? 2 : f <= 5 ? 5 : 10) * p;
+};
+const wkLabels = (n = 8) => Array.from({ length: n }, (_, i) => new Date(Date.now() - (n - 1 - i) * 7 * 864e5).toLocaleDateString("en-US", { month: "short", day: "numeric" }));
+function BarChart({ v, labels, small }: { v: number[]; labels: string[]; small?: boolean }) {
+  const W = small ? 300 : 640, H = small ? 120 : 210, L = 34, R = 6, T = 16, B = 22;
+  const top = axisMax(Math.max(...v, 1)), n = v.length, bw = (W - L - R) / n;
+  const y = (x: number) => T + (H - T - B) * (1 - x / top);
+  return (<svg className="chart" viewBox={`0 0 ${W} ${H}`} role="img" aria-label={`PRs opened per week: ${v.join(", ")}`}>
+    {[0, top / 2, top].map((t) => (<g key={t}><line className="gl" x1={L} x2={W - R} y1={y(t)} y2={y(t)} /><text className="ax" x={L - 4} y={y(t) + 3} textAnchor="end">{t}</text></g>))}
+    {v.map((x, i) => { const cx = L + i * bw + bw / 2; return (<g key={i}>
+      <rect className="col" x={cx - bw * 0.32} width={bw * 0.64} y={y(x)} height={Math.max(y(0) - y(x), 1)} rx={3} />
+      <text className="val" x={cx} y={y(x) - 3} textAnchor="middle">{x}</text>
+      {(!small || (n - 1 - i) % 2 === 0) && <text className="ax" x={cx} y={H - 6} textAnchor="middle">{labels[i]}</text>}</g>); })}
+  </svg>);
 }
 function Donut({ parts, total }: { parts: { v: number; c: string }[]; total: number }) {
   const r = 40, C = 2 * Math.PI * r; let off = 0;
@@ -37,9 +50,10 @@ function Donut({ parts, total }: { parts: { v: number; c: string }[]; total: num
     <text x="50" y="55" textAnchor="middle" className="donut-n">{total}</text></svg>);
 }
 function HBars({ rows }: { rows: { label: string; v: number }[] }) {
-  const m = Math.max(...rows.map((r) => r.v), 1);
+  const top = axisMax(Math.max(...rows.map((r) => r.v), 1));
   return (<div>{rows.map((r) => (<div className="hb" key={r.label}><span className="lab" title={r.label}>{r.label}</span>
-    <span className="track"><i style={{ width: `${(r.v / m) * 100}%` }} /></span><b>{r.v}</b></div>))}</div>);
+    <span className="track"><i style={{ width: `${(r.v / top) * 100}%` }} /></span><b>{r.v}</b></div>))}
+    <div className="hb hbax"><span /><div className="ticks"><span>0</span><span>{top / 2}</span><span>{top}</span></div><span /></div></div>);
 }
 
 export default function Home() {
@@ -56,6 +70,7 @@ export default function Home() {
   const [hook, setHook] = useState("");
   const [msg, setMsg] = useState("");
   const [note, setNote] = useState("");
+  const [flash, setFlash] = useState("");
   const [dark, setDark] = useState(false);
 
   async function load(repo: string) {
@@ -79,7 +94,7 @@ export default function Home() {
   useEffect(() => { document.documentElement.dataset.theme = dark ? "dark" : "light"; }, [dark]);
   const toggleTheme = () => { const n = !dark; setDark(n); try { localStorage.setItem("theme", n ? "dark" : "light"); } catch {} };
 
-  const openWs = (repo: string, q: Tab = "High", id: string | null = null) => { setOpenRepo(repo); setTab(q); setSel(id); setTypeFilter(null); setMsg(""); };
+  const openWs = (repo: string, q: Tab = "High", id: string | null = null) => { setOpenRepo(repo); setTab(q); setSel(id); setTypeFilter(null); setMsg(""); setFlash(""); };
   const closeWs = () => { setOpenRepo(null); setSel(null); setTypeFilter(null); setMsg(""); };
   useEffect(() => {
     const k = (e: KeyboardEvent) => { if (e.key === "Escape") closeWs(); };
@@ -97,9 +112,10 @@ export default function Home() {
   const cur = shown.find((s) => s.id === sel) || null;
   const st = cur ? items[cur.id] || { status: "open" as const } : null;
   const setItem = (id: string, p: Partial<Item>) => setItems((m) => ({ ...m, [id]: { ...(m[id] ?? { status: "open" as const }), ...p } }));
-  const finish = (id: string, s: "snoozed" | "overridden", title: string) => { setItem(id, { status: s }); setNote(`${s === "snoozed" ? "Snoozed" : "Overridden"}: ${title}. Moved to Closed.`); setSel(null); };
+  const finish = (id: string, s: "snoozed" | "overridden", title: string) => { setItem(id, { status: s }); setFlash(`${s === "snoozed" ? "Snoozed" : "Overridden"}: ${title}. Moved to Closed.`); setSel(null); };
   const openSigs = signals.filter((s) => status(s.id) === "open");
   const closedCount = signals.length - openSigs.length;
+  const wk = wkLabels();
   const week = Object.values(data).reduce<number[]>((a, d) => weekly(d).map((x, i) => x + a[i]), Array(8).fill(0));
 
   async function approve() {
@@ -108,7 +124,7 @@ export default function Home() {
     const r = await fetch("/api/dispatch", { method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ webhookUrl: hook, text: st?.draft ?? cur.draft, id: cur.id, link: cur.link }) });
     const j = await r.json();
-    if (r.ok) { setItem(cur.id, { status: "approved" }); setNote(`Approved and sent: ${cur.title}. Moved to Closed.`); setSel(null); setMsg(""); } else setMsg(j.error || "Failed to send");
+    if (r.ok) { setItem(cur.id, { status: "approved" }); setFlash(`Approved and sent: ${cur.title}. Moved to Closed.`); setSel(null); setMsg(""); } else setMsg(j.error || "Failed to send");
   }
 
   const themeBtn = <button className="theme" onClick={toggleTheme} aria-label="Switch between light and dark mode">{dark ? "Light mode" : "Dark mode"}</button>;
@@ -134,7 +150,7 @@ export default function Home() {
       <button className="primary" disabled={!hook} onClick={approve}>Approve and send</button>
       <button onClick={() => finish(cur.id, "snoozed", cur.title)}>Snooze</button>
       <button onClick={() => finish(cur.id, "overridden", cur.title)}>Override (false positive)</button>
-    </div>) : (<div className="row"><button onClick={() => { setItem(cur.id, { status: "open" }); setNote(`Reopened: ${cur.title}.`); setSel(null); }}>Reopen</button></div>)}
+    </div>) : (<div className="row"><button onClick={() => { setItem(cur.id, { status: "open" }); setFlash(`Reopened: ${cur.title}.`); setSel(null); }}>Reopen</button></div>)}
     {!hook && st.status === "open" && <p className="muted">Add a webhook URL above to enable sending.</p>}
     {msg && <p className="muted">{msg}</p>}
   </>);
@@ -151,48 +167,55 @@ export default function Home() {
       </div>
     </div></header>
 
-    <main className="wrap">
-      <div className="kpis">
-        <div className="kpi"><b>{Object.keys(data).length}</b><span>Repos monitored</span></div>
-        <div className="kpi"><b>{signals.length}</b><span>Signals detected</span></div>
-        <div className="kpi k-high"><b>{openSigs.filter((s) => s.queue === "High").length}</b><span>High-Priority (open)</span></div>
-        <div className="kpi k-watch"><b>{openSigs.filter((s) => s.queue !== "Noise").length}</b><span>Awaiting your review</span></div>
-        <div className="kpi k-low"><b>{closedCount}</b><span>Closed</span></div>
+    <main className="wrap wide">
+      <div className="dash">
+        <div className="dl">
+          <div className="kpis">
+            <div className="kpi"><b>{Object.keys(data).length}</b><span>Repos monitored</span></div>
+            <div className="kpi"><b>{signals.length}</b><span>Signals detected</span></div>
+            <div className="kpi k-high"><b>{openSigs.filter((s) => s.queue === "High").length}</b><span>High-Priority (open)</span></div>
+            <div className="kpi k-watch"><b>{openSigs.filter((s) => s.queue !== "Noise").length}</b><span>Awaiting your review</span></div>
+            <div className="kpi k-low"><b>{closedCount}</b><span>Closed</span></div>
+          </div>
+          <p className="muted">{loading.length ? `Loading ${loading.join(", ")}... ` : ""}{flash || note}</p>
+          {Object.entries(errors).map(([r, e]) => <p key={r} className="err">{r}: {e}</p>)}
+          <div className="cards3">
+            <div className="panel"><h2>Priority mix</h2><div className="donutrow">
+              <Donut total={signals.length} parts={QUEUES.map((q) => ({ v: signals.filter((s) => s.queue === q).length, c: COLOR[q] }))} />
+              <div className="legend">{QUEUES.map((q) => <span key={q}><span className="dot" style={{ background: COLOR[q] }} />{LABEL[q]}: {signals.filter((s) => s.queue === q).length}</span>)}</div></div></div>
+            <div className="panel"><h2>Signals by type</h2><HBars rows={Object.keys(TYPE).map((t) => ({ label: TYPE[t], v: signals.filter((s) => s.type === t).length }))} /></div>
+            <div className="panel"><h2>Signals by repo</h2><HBars rows={Object.values(data).map((x) => ({ label: x.repo, v: signals.filter((s) => s.repo === x.repo).length }))} /></div>
+          </div>
+          <div className="cards2">
+            <div className="panel"><h2>PR activity across repos</h2>
+              <p className="muted">Each bar is the number of PRs opened in the 7 days ending on the date shown (sample: latest 500 PRs per repo).</p>
+              <BarChart v={week} labels={wk} /></div>
+            <div className="panel"><h2>Top open signals</h2>
+              {openSigs.length === 0 && <p className="muted">No open signals right now.</p>}
+              {openSigs.slice(0, 4).map((s) => (<button key={s.id} className={`item ${s.queue}`} onClick={() => openWs(s.repo, s.queue, s.id)}>
+                <span className={`score ${s.queue}`}>{s.score}</span><span className="t">{s.title}</span><br /><span className="muted">{s.repo} | {TYPE[s.type]}</span></button>))}</div>
+          </div>
+        </div>
+        <aside className="dr">
+          <div className="panel"><h2>Tune thresholds</h2><p className="muted">Detection re-runs instantly when you move a slider.</p>{sliders}</div>
+          <h2 className="sec">Repositories</h2>
+          <div className="repos">{Object.values(data).map((x) => {
+            const mine = signals.filter((s) => s.repo === x.repo);
+            return (<button key={x.repo} className="repo" onClick={() => openWs(x.repo)}>
+              <h3>{x.repo}</h3>
+              <div className="stats"><span><b>{mine.length}</b> signals</span><span><b>{x.prs.length}</b> PRs</span>{x.health && <span><b>{x.health.stars.toLocaleString()}</b> stars</span>}</div>
+              {x.health?.scorecard != null && (<><span className="muted">OpenSSF Scorecard {x.health.scorecard}/10</span><div className="meter"><i style={{ width: `${x.health.scorecard * 10}%` }} /></div></>)}
+              <span className="muted">PRs opened per week</span>
+              <BarChart v={weekly(x)} labels={wk} small />
+              <div className="chips">{Object.keys(TYPE).map((t) => { const n = mine.filter((s) => s.type === t).length; return n ? <span key={t} className="chip">{TYPE[t]} {n}</span> : null; })}</div>
+              <span className="cta">Open signals view</span></button>);
+          })}</div>
+        </aside>
       </div>
-      <p className="muted">{loading.length ? `Loading ${loading.join(", ")}... ` : ""}{note}</p>
-      {Object.entries(errors).map(([r, e]) => <p key={r} className="err">{r}: {e}</p>)}
-
-      <div className="cards3">
-        <div className="panel"><h2>Priority mix</h2><div className="donutrow">
-          <Donut total={signals.length} parts={QUEUES.map((q) => ({ v: signals.filter((s) => s.queue === q).length, c: COLOR[q] }))} />
-          <div className="legend">{QUEUES.map((q) => <span key={q}><span className="dot" style={{ background: COLOR[q] }} />{LABEL[q]}: {signals.filter((s) => s.queue === q).length}</span>)}</div></div></div>
-        <div className="panel"><h2>Signals by type</h2><HBars rows={Object.keys(TYPE).map((t) => ({ label: TYPE[t], v: signals.filter((s) => s.type === t).length }))} /></div>
-        <div className="panel"><h2>Signals by repo</h2><HBars rows={Object.values(data).map((x) => ({ label: x.repo, v: signals.filter((s) => s.repo === x.repo).length }))} /></div>
-      </div>
-      <div className="cards2">
-        <div className="panel"><h2>PR activity across repos (last 8 weeks, fetched sample)</h2><Spark v={week} tall /></div>
-        <div className="panel"><h2>Top open signals</h2>
-          {openSigs.length === 0 && <p className="muted">No open signals right now.</p>}
-          {openSigs.slice(0, 4).map((s) => (<button key={s.id} className={`item ${s.queue}`} onClick={() => openWs(s.repo, s.queue, s.id)}>
-            <span className={`score ${s.queue}`}>{s.score}</span><span className="t">{s.title}</span><br /><span className="muted">{s.repo} | {TYPE[s.type]}</span></button>))}</div>
-      </div>
-
-      <h2 className="sec">Repositories</h2>
-      <div className="repos">{Object.values(data).map((x) => {
-        const mine = signals.filter((s) => s.repo === x.repo);
-        return (<button key={x.repo} className="repo" onClick={() => openWs(x.repo)}>
-          <h3>{x.repo}</h3>
-          <div className="stats"><span><b>{mine.length}</b> signals</span><span><b>{x.prs.length}</b> PRs</span>{x.health && <span><b>{x.health.stars.toLocaleString()}</b> stars</span>}</div>
-          {x.health?.scorecard != null && (<><span className="muted">OpenSSF Scorecard {x.health.scorecard}/10</span><div className="meter"><i style={{ width: `${x.health.scorecard * 10}%` }} /></div></>)}
-          <Spark v={weekly(x)} />
-          <div className="chips">{Object.keys(TYPE).map((t) => { const n = mine.filter((s) => s.type === t).length; return n ? <span key={t} className="chip">{TYPE[t]} {n}</span> : null; })}</div>
-          <span className="open">Open signals view</span></button>);
-      })}</div>
-      <details className="panel"><summary>Tune thresholds</summary>{sliders}</details>
     </main>
 
     {d && (<div className="ws" role="dialog" aria-label={`${d.repo} signals`}>
-      <div className="wsbar"><button className="back" onClick={closeWs}>Back to dashboard</button><b>{d.repo}</b>{themeBtn}</div>
+      <div className="wsbar"><button className="back" onClick={closeWs}>Back to dashboard</button><b>{d.repo}</b><span className="wsflash">{flash}</span>{themeBtn}</div>
       <div className="wsbody">
         <aside className="side">
           <div className="name">{d.repo}</div>
@@ -208,7 +231,6 @@ export default function Home() {
           <h3>Thresholds (apply to all repos)</h3>{sliders}
         </aside>
         <section className="wsmain">
-          {note && <p className="flash">{note}</p>}
           <div>
             <h2>{LABEL[tab]} signals</h2>
             {shown.length === 0 && <p className="muted">{tab === "Resolved" ? "Nothing closed yet. Approved, snoozed, and overridden signals appear here." : "No open signals in this queue. Loosen a threshold in the left panel."}</p>}
