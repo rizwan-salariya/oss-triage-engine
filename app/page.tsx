@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useMemo, useState } from "react";
+import { CSSProperties, useEffect, useMemo, useState } from "react";
 import { DEFAULTS, Config } from "@/lib/config";
 import { detect, Data, Signal } from "@/lib/detect";
 
@@ -13,6 +13,10 @@ const COLOR: Record<Queue, string> = { High: "var(--high)", Watchlist: "var(--wa
 const TYPE: Record<string, string> = { churn: "Contributor churn", bottleneck: "Bottleneck", regression: "Regression" };
 const GROUP: Record<string, string> = { approved: "Approved and sent", snoozed: "Snoozed", overridden: "Overridden (false positives)" };
 const ORDER = ["approved", "snoozed", "overridden"];
+const TCOLOR: Record<string, string> = { churn: "var(--c3)", bottleneck: "var(--c2)", regression: "var(--c4)" };
+const RCOL = ["var(--c1)", "var(--c2)", "var(--c3)", "var(--c4)", "var(--c5)"];
+const cv = (o: Record<string, string>) => o as CSSProperties;
+const scoreColor = (x: number) => (x >= 7 ? "var(--c6)" : x >= 4 ? "var(--c5)" : "var(--high)");
 const SLIDERS: [keyof Config, string, number, number, number][] = [
   ["slaDays", "Churn SLA (days)", 1, 30, 1], ["minPriorMerged", "Min prior merged PRs", 1, 10, 1], ["maxPriorMerged", "Maintainer cutoff (merged PRs)", 5, 100, 5],
   ["bottleneckRatio", "Bottleneck ratio", 1, 4, 0.1], ["regressionRatio", "Regression ratio", 1, 5, 0.5],
@@ -30,14 +34,14 @@ const axisMax = (m: number) => {
   return (f <= 1 ? 1 : f <= 2 ? 2 : f <= 5 ? 5 : 10) * p;
 };
 const wkLabels = (n = 8) => Array.from({ length: n }, (_, i) => new Date(Date.now() - (n - 1 - i) * 7 * 864e5).toLocaleDateString("en-US", { month: "short", day: "numeric" }));
-function BarChart({ v, labels, small }: { v: number[]; labels: string[]; small?: boolean }) {
-  const W = small ? 300 : 640, H = small ? 120 : 210, L = 34, R = 6, T = 16, B = 22;
+function BarChart({ v, labels, small, color }: { v: number[]; labels: string[]; small?: boolean; color?: string }) {
+  const W = small ? 300 : 800, H = small ? 120 : 230, L = 34, R = 6, T = 16, B = 22;
   const top = axisMax(Math.max(...v, 1)), n = v.length, bw = (W - L - R) / n;
   const y = (x: number) => T + (H - T - B) * (1 - x / top);
-  return (<svg className="chart" viewBox={`0 0 ${W} ${H}`} role="img" aria-label={`PRs opened per week: ${v.join(", ")}`}>
+  return (<svg className={`chart ${small ? "s" : ""}`} viewBox={`0 0 ${W} ${H}`} role="img" aria-label={`PRs opened per week: ${v.join(", ")}`}>
     {[0, top / 2, top].map((t) => (<g key={t}><line className="gl" x1={L} x2={W - R} y1={y(t)} y2={y(t)} /><text className="ax" x={L - 4} y={y(t) + 3} textAnchor="end">{t}</text></g>))}
     {v.map((x, i) => { const cx = L + i * bw + bw / 2; return (<g key={i}>
-      <rect className="col" x={cx - bw * 0.32} width={bw * 0.64} y={y(x)} height={Math.max(y(0) - y(x), 1)} rx={3} />
+      <rect className="col" style={color ? { fill: color } : undefined} x={cx - bw * 0.32} width={bw * 0.64} y={y(x)} height={Math.max(y(0) - y(x), 1)} rx={3} />
       <text className="val" x={cx} y={y(x) - 3} textAnchor="middle">{x}</text>
       {(!small || (n - 1 - i) % 2 === 0) && <text className="ax" x={cx} y={H - 6} textAnchor="middle">{labels[i]}</text>}</g>); })}
   </svg>);
@@ -49,10 +53,10 @@ function Donut({ parts, total }: { parts: { v: number; c: string }[]; total: num
     {parts.map((p, i) => { const len = total ? (p.v / total) * C : 0; const el = <circle key={i} cx="50" cy="50" r={r} fill="none" stroke={p.c} strokeWidth="14" strokeDasharray={`${len} ${C - len}`} strokeDashoffset={-off} transform="rotate(-90 50 50)" />; off += len; return el; })}
     <text x="50" y="55" textAnchor="middle" className="donut-n">{total}</text></svg>);
 }
-function HBars({ rows }: { rows: { label: string; v: number }[] }) {
+function HBars({ rows }: { rows: { label: string; v: number; c: string }[] }) {
   const top = axisMax(Math.max(...rows.map((r) => r.v), 1));
   return (<div>{rows.map((r) => (<div className="hb" key={r.label}><span className="lab" title={r.label}>{r.label}</span>
-    <span className="track"><i style={{ width: `${(r.v / top) * 100}%` }} /></span><b>{r.v}</b></div>))}
+    <span className="track"><i style={{ width: `${(r.v / top) * 100}%`, background: r.c }} /></span><b>{r.v}</b></div>))}
     <div className="hb hbax"><span /><div className="ticks"><span>0</span><span>{top / 2}</span><span>{top}</span></div><span /></div></div>);
 }
 
@@ -134,7 +138,7 @@ export default function Home() {
     <div key={s.id}>{tab === "Resolved" && (i === 0 || status(shown[i - 1].id) !== status(s.id)) && <h2 className="grp">{GROUP[status(s.id)]}</h2>}
       <button className={`item ${s.queue} ${sel === s.id ? "sel" : ""}`} onClick={() => { setSel(s.id); setMsg(""); }}>
         <span className={`score ${s.queue}`}>{s.score}</span><span className="t">{s.title}</span><br />
-        <span className="muted">{TYPE[s.type]} | </span><span className={`status ${status(s.id)}`}>{status(s.id)}</span>
+        <span className="tchip" style={cv({ "--tc": TCOLOR[s.type] })}>{TYPE[s.type]}</span><span className={`status ${status(s.id)}`}>{status(s.id)}</span>
         <div className="bar"><i style={{ width: `${s.score}%`, background: COLOR[s.queue] }} /></div>
       </button></div>);
   const detail = !cur || !st ? <p className="muted">Select a signal to see why it fired and review the drafted message.</p> : (<>
@@ -157,6 +161,7 @@ export default function Home() {
   const d = openRepo ? data[openRepo] : null;
 
   return (<>
+    <svg width="0" height="0" style={{ position: "absolute" }} aria-hidden="true"><defs><linearGradient id="barg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" style={{ stopColor: "var(--c4)" }} /><stop offset="1" style={{ stopColor: "var(--c1)" }} /></linearGradient></defs></svg>
     <header className="top"><div className="wrap">
       <div className="titlebar"><div><h1>Open-source triage engine</h1>
         <p>Detects contributor churn, review bottlenecks, and post-release regressions. Nothing is sent until you approve it.</p></div>{themeBtn}</div>
@@ -167,51 +172,50 @@ export default function Home() {
       </div>
     </div></header>
 
-    <main className="wrap wide">
+    <main className="wrap">
+      <div className="kpis">
+        <div className="kpi" style={cv({ "--k": "var(--c1)" })}><b>{Object.keys(data).length}</b><span>Repos monitored</span></div>
+        <div className="kpi" style={cv({ "--k": "var(--c4)" })}><b>{signals.length}</b><span>Signals detected</span></div>
+        <div className="kpi" style={cv({ "--k": "var(--high)" })}><b>{openSigs.filter((s) => s.queue === "High").length}</b><span>High-Priority (open)</span></div>
+        <div className="kpi" style={cv({ "--k": "var(--watch)" })}><b>{openSigs.filter((s) => s.queue !== "Noise").length}</b><span>Awaiting your review</span></div>
+        <div className="kpi" style={cv({ "--k": "var(--c6)" })}><b>{closedCount}</b><span>Closed</span></div>
+      </div>
+      <p className="muted">{loading.length ? `Loading ${loading.join(", ")}... ` : ""}{flash || note}</p>
+      {Object.entries(errors).map(([r, e]) => <p key={r} className="err">{r}: {e}</p>)}
       <div className="dash">
         <div className="dl">
-          <div className="kpis">
-            <div className="kpi"><b>{Object.keys(data).length}</b><span>Repos monitored</span></div>
-            <div className="kpi"><b>{signals.length}</b><span>Signals detected</span></div>
-            <div className="kpi k-high"><b>{openSigs.filter((s) => s.queue === "High").length}</b><span>High-Priority (open)</span></div>
-            <div className="kpi k-watch"><b>{openSigs.filter((s) => s.queue !== "Noise").length}</b><span>Awaiting your review</span></div>
-            <div className="kpi k-low"><b>{closedCount}</b><span>Closed</span></div>
-          </div>
-          <p className="muted">{loading.length ? `Loading ${loading.join(", ")}... ` : ""}{flash || note}</p>
-          {Object.entries(errors).map(([r, e]) => <p key={r} className="err">{r}: {e}</p>)}
           <div className="cards3">
             <div className="panel"><h2>Priority mix</h2><div className="donutrow">
               <Donut total={signals.length} parts={QUEUES.map((q) => ({ v: signals.filter((s) => s.queue === q).length, c: COLOR[q] }))} />
               <div className="legend">{QUEUES.map((q) => <span key={q}><span className="dot" style={{ background: COLOR[q] }} />{LABEL[q]}: {signals.filter((s) => s.queue === q).length}</span>)}</div></div></div>
-            <div className="panel"><h2>Signals by type</h2><HBars rows={Object.keys(TYPE).map((t) => ({ label: TYPE[t], v: signals.filter((s) => s.type === t).length }))} /></div>
-            <div className="panel"><h2>Signals by repo</h2><HBars rows={Object.values(data).map((x) => ({ label: x.repo, v: signals.filter((s) => s.repo === x.repo).length }))} /></div>
+            <div className="panel"><h2>Signals by type</h2><HBars rows={Object.keys(TYPE).map((t) => ({ label: TYPE[t], v: signals.filter((s) => s.type === t).length, c: TCOLOR[t] }))} /></div>
+            <div className="panel"><h2>Signals by repo</h2><HBars rows={Object.values(data).map((x, i) => ({ label: x.repo, v: signals.filter((s) => s.repo === x.repo).length, c: RCOL[i % RCOL.length] }))} /></div>
           </div>
-          <div className="cards2">
-            <div className="panel"><h2>PR activity across repos</h2>
-              <p className="muted">Each bar is the number of PRs opened in the 7 days ending on the date shown (sample: latest 500 PRs per repo).</p>
-              <BarChart v={week} labels={wk} /></div>
-            <div className="panel"><h2>Top open signals</h2>
-              {openSigs.length === 0 && <p className="muted">No open signals right now.</p>}
-              {openSigs.slice(0, 4).map((s) => (<button key={s.id} className={`item ${s.queue}`} onClick={() => openWs(s.repo, s.queue, s.id)}>
-                <span className={`score ${s.queue}`}>{s.score}</span><span className="t">{s.title}</span><br /><span className="muted">{s.repo} | {TYPE[s.type]}</span></button>))}</div>
-          </div>
+          <div className="panel"><h2>PR activity across repos</h2>
+            <p className="muted">Each bar is the number of PRs opened in the 7 days ending on the date shown (sample: latest 500 PRs per repo).</p>
+            <div className="scrollx"><BarChart v={week} labels={wk} /></div></div>
         </div>
         <aside className="dr">
           <div className="panel"><h2>Tune thresholds</h2><p className="muted">Detection re-runs instantly when you move a slider.</p>{sliders}</div>
-          <h2 className="sec">Repositories</h2>
-          <div className="repos">{Object.values(data).map((x) => {
-            const mine = signals.filter((s) => s.repo === x.repo);
-            return (<button key={x.repo} className="repo" onClick={() => openWs(x.repo)}>
-              <h3>{x.repo}</h3>
-              <div className="stats"><span><b>{mine.length}</b> signals</span><span><b>{x.prs.length}</b> PRs</span>{x.health && <span><b>{x.health.stars.toLocaleString()}</b> stars</span>}</div>
-              {x.health?.scorecard != null && (<><span className="muted">OpenSSF Scorecard {x.health.scorecard}/10</span><div className="meter"><i style={{ width: `${x.health.scorecard * 10}%` }} /></div></>)}
-              <span className="muted">PRs opened per week</span>
-              <BarChart v={weekly(x)} labels={wk} small />
-              <div className="chips">{Object.keys(TYPE).map((t) => { const n = mine.filter((s) => s.type === t).length; return n ? <span key={t} className="chip">{TYPE[t]} {n}</span> : null; })}</div>
-              <span className="cta">Open signals view</span></button>);
-          })}</div>
+          <div className="panel"><h2>Top open signals</h2>
+            {openSigs.length === 0 && <p className="muted">No open signals right now.</p>}
+            {openSigs.slice(0, 4).map((s) => (<button key={s.id} className={`item ${s.queue}`} onClick={() => openWs(s.repo, s.queue, s.id)}>
+              <span className={`score ${s.queue}`}>{s.score}</span><span className="t">{s.title}</span><br />
+              <span className="tchip" style={cv({ "--tc": TCOLOR[s.type] })}>{TYPE[s.type]}</span><span className="muted">{s.repo}</span></button>))}</div>
         </aside>
       </div>
+      <h2 className="sec">Repositories</h2>
+      <div className="repos">{Object.values(data).map((x, i) => {
+        const mine = signals.filter((s) => s.repo === x.repo), rc = RCOL[i % RCOL.length];
+        return (<button key={x.repo} className="repo" style={cv({ "--rc": rc })} onClick={() => openWs(x.repo)}>
+          <h3>{x.repo}</h3>
+          <div className="stats"><span><b>{mine.length}</b> signals</span><span><b>{x.prs.length}</b> PRs</span>{x.health && <span><b>{x.health.stars.toLocaleString()}</b> stars</span>}</div>
+          {x.health?.scorecard != null && (<><span className="muted">OpenSSF Scorecard {x.health.scorecard}/10</span><div className="meter"><i style={{ width: `${x.health.scorecard * 10}%`, background: scoreColor(x.health.scorecard) }} /></div></>)}
+          <span className="muted">PRs opened per week</span>
+          <BarChart v={weekly(x)} labels={wk} small color={rc} />
+          <div className="chips">{Object.keys(TYPE).map((t) => { const n = mine.filter((s) => s.type === t).length; return n ? <span key={t} className="tchip" style={cv({ "--tc": TCOLOR[t] })}>{TYPE[t]} {n}</span> : null; })}</div>
+          <span className="cta">Open signals view</span></button>);
+      })}</div>
     </main>
 
     {d && (<div className="ws" role="dialog" aria-label={`${d.repo} signals`}>
@@ -220,11 +224,11 @@ export default function Home() {
         <aside className="side">
           <div className="name">{d.repo}</div>
           <div className="stats" style={{ marginTop: 6 }}><span><b>{d.prs.length}</b> PRs</span>{d.health && <span><b>{d.health.stars.toLocaleString()}</b> stars</span>}</div>
-          {d.health?.scorecard != null && <><span className="muted">OpenSSF Scorecard {d.health.scorecard}/10</span><div className="meter"><i style={{ width: `${d.health.scorecard * 10}%` }} /></div></>}
+          {d.health?.scorecard != null && <><span className="muted">OpenSSF Scorecard {d.health.scorecard}/10</span><div className="meter"><i style={{ width: `${d.health.scorecard * 10}%`, background: scoreColor(d.health.scorecard) }} /></div></>}
           <h3>Queues</h3>
           <nav className="nav">{(["High", "Watchlist", "Noise", "Resolved"] as Tab[]).map((q) => (
             <button key={q} className={tab === q ? "on" : ""} onClick={() => { setTab(q); setSel(null); setMsg(""); }}>
-              <span>{LABEL[q]}</span><b>{q === "Resolved" ? resolved.length : count(q)}</b></button>))}</nav>
+              <span><i className="qdot" style={{ background: q === "Resolved" ? "var(--c6)" : COLOR[q as Queue] }} />{LABEL[q]}</span><b>{q === "Resolved" ? resolved.length : count(q)}</b></button>))}</nav>
           <h3>Signal type</h3>
           <div className="chips"><button className={!typeFilter ? "on" : ""} onClick={() => { setTypeFilter(null); setSel(null); }}>All</button>
             {Object.keys(TYPE).map((t) => <button key={t} className={typeFilter === t ? "on" : ""} onClick={() => { setTypeFilter(t); setSel(null); }}>{TYPE[t]} ({scoped.filter((s) => s.type === t).length})</button>)}</div>
