@@ -69,7 +69,7 @@ export default function Home() {
   const shown = scoped.filter((s) => s.queue === tab);
   const cur = shown.find((s) => s.id === sel) || null;
   const st = cur ? items[cur.id] || { status: "open" as const } : null;
-  const setItem = (id: string, p: Partial<Item>) => setItems((m) => ({ ...m, [id]: { status: "open", ...m[id], ...p } }));
+  const setItem = (id: string, p: Partial<Item>) => setItems((m) => ({ ...m, [id]: { ...(m[id] ?? { status: "open" as const }), ...p } }));
   const awaiting = signals.filter((s) => s.queue !== "Noise" && status(s.id) === "open").length;
   const approved = signals.filter((s) => status(s.id) === "approved").length;
   const total = Math.max(signals.length, 1);
