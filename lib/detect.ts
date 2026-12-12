@@ -14,6 +14,8 @@ const median = (a: number[]) => { const s = [...a].sort((x, y) => x - y); const 
 
 const fmt = (x: number) => (x < 1 ? `${(x * 24).toFixed(1)}h` : `${x.toFixed(1)}d`);
 
+const fmtDate = (t: string | number) => new Date(t).toISOString().slice(0, 16).replace("T", " ") + " UTC";
+
 // Pure + deterministic: same data and config always give the same signals. No LLM calls.
 export function detect(d: Data, c: Config, now = Date.now()): Signal[] {
   const out: Signal[] = [];
@@ -22,7 +24,7 @@ export function detect(d: Data, c: Config, now = Date.now()): Signal[] {
 
   // 1. Silent contributor churn
   for (const p of d.prs) {
-    if (p.state !== "open" || p.draft || !p.external || p.responded !== false || p.priorMerged < c.minPriorMerged) continue;
+    if (p.state !== "open" || p.draft || !p.external || p.responded !== false || p.priorMerged < c.minPriorMerged || p.priorMerged > c.maxPriorMerged) continue;
     const w = age(p.created);
     if (w <= c.slaDays) continue;
     const a = 35 * Math.min(w / c.slaDays, 2), b = 6 * Math.min(p.priorMerged, 5);
@@ -30,7 +32,7 @@ export function detect(d: Data, c: Config, now = Date.now()): Signal[] {
     out.push({ id: `${d.repo}#pr${p.number}`, type: "churn", repo: d.repo, score: s, queue: queue(s), link: p.url,
       title: `Contributor churn risk: ${p.author} on #${p.number}`,
       math: `35 x min(${w.toFixed(1)}d / ${c.slaDays}d SLA, 2) = ${a.toFixed(1)}  +  6 x min(${p.priorMerged} prior merged, 5) = ${b}  ->  ${s}`,
-      draft: `:wave: Contributor at risk on ${d.repo}: @${p.author} (${p.priorMerged} prior merged PRs) opened "${p.title}" ${w.toFixed(1)} days ago with no maintainer reply (SLA ${c.slaDays}d). Can someone take a look? ${p.url}` });
+      draft: `:wave: Contributor at risk on ${d.repo}: @${p.author} (${p.priorMerged} prior merged PRs) opened "${p.title}" on ${fmtDate(p.created)} (${w.toFixed(1)} days ago) with no maintainer reply (SLA ${c.slaDays}d). Can someone take a look? ${p.url}` });
   }
 
   // 2. Maintainer bottleneck: median open->merge time, recent window vs baseline window
@@ -44,7 +46,7 @@ export function detect(d: Data, c: Config, now = Date.now()): Signal[] {
       out.push({ id: `${d.repo}:bottleneck`, type: "bottleneck", repo: d.repo, score: s, queue: queue(s),
         link: `https://github.com/${d.repo}/pulls?q=is%3Apr+is%3Amerged`, title: `Maintainer bottleneck: merge time ${ratio.toFixed(1)}x baseline`,
         math: `median recent = ${fmt(mr)} (n=${rec.length}), baseline = ${fmt(mb)} (n=${base.length}), needs gap >= ${c.minBottleneckDays}d, ratio = ${ratio.toFixed(2)}  ->  min(100, 40 x ratio) = ${s}`,
-        draft: `:warning: Review turnaround is slowing on ${d.repo}: median time-to-merge is ${fmt(mr)} over the last ${c.recentDays}d vs ${fmt(mb)} in the prior ${c.baselineDays}d (${ratio.toFixed(1)}x). Worth a maintainer sync.` });
+        draft: `:warning: Review turnaround is slowing on ${d.repo}: median time-to-merge is ${fmt(mr)} over the last ${c.recentDays}d vs ${fmt(mb)} in the prior ${c.baselineDays}d (${ratio.toFixed(1)}x). Measured ${fmtDate(now)}. Worth a maintainer sync.` });
     }
   }
 
@@ -70,7 +72,7 @@ export function detect(d: Data, c: Config, now = Date.now()): Signal[] {
       reg.push({ id: `${d.repo}@${r.tag}`, type: "regression", repo: d.repo, score: s, queue: queue(s), link: r.url,
         title: `Post-release regression after ${r.tag}`,
         math: `${cnt} bug issues in ${c.regressionWindowDays}d after release vs expected ${expected.toFixed(1)}, ratio = ${ratio.toFixed(2)}  ->  min(100, 15 x ratio + 2 x ${cnt}) = ${s}`,
-        draft: `:rotating_light: Possible regression in ${d.repo} ${r.tag}: ${cnt} bug issues opened within ${c.regressionWindowDays} days of release (normal is about ${expected.toFixed(1)}). Release: ${r.url}` });
+        draft: `:rotating_light: Possible regression in ${d.repo} ${r.tag}: ${cnt} bug issues opened within ${c.regressionWindowDays} days of its release on ${fmtDate(r.published)} (normal is about ${expected.toFixed(1)}). Release: ${r.url}` });
     }
   }
   out.push(...reg.sort((x, y) => y.score - x.score).slice(0, 5)); // at most 5 regression signals per repo

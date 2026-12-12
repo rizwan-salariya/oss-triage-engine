@@ -62,3 +62,5 @@ a { color:var(--accent); }
 @media (max-width:760px){ .tools{ grid-template-columns:1fr; } }
 input.hookin { background:var(--panel); color:var(--ink); border:1px solid var(--line); margin-top:4px; }
 input.hookin::placeholder { color:var(--muted); }
+
+.grp { margin:14px 0 8px; font-size:13px; color:var(--muted); font-weight:600; }

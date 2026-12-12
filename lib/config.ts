@@ -1,5 +1,6 @@
 // All detection thresholds live here. The UI sliders override these at runtime.
 export const DEFAULTS = {
+  maxPriorMerged: 25,      // churn: above this many merged PRs the author is treated as a core maintainer, not an outside contributor
   slaDays: 7,              // churn: days a PR may wait for a maintainer reply
   minPriorMerged: 2,       // churn: prior merged PRs that make someone a "repeat" contributor
   recentDays: 30,          // bottleneck: recent window

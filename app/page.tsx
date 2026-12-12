@@ -6,10 +6,13 @@ import { detect, Data } from "@/lib/detect";
 const PRELOAD = ["tiangolo/fastapi", "ClickHouse/ClickHouse", "langchain-ai/langchain"];
 type Item = { status: "open" | "approved" | "snoozed" | "overridden"; draft?: string };
 type Queue = "High" | "Watchlist" | "Noise";
+type Tab = Queue | "Resolved";
+const GROUP: Record<string, string> = { approved: "Approved and sent", snoozed: "Snoozed", overridden: "Overridden (false positives)" };
+const ORDER = ["approved", "snoozed", "overridden"];
 const COLOR: Record<Queue, string> = { High: "var(--high)", Watchlist: "var(--watch)", Noise: "var(--noise)" };
 const TYPE: Record<string, string> = { churn: "Contributor churn", bottleneck: "Bottleneck", regression: "Regression" };
 const SLIDERS: [keyof Config, string, number, number, number][] = [
-  ["slaDays", "Churn SLA (days)", 1, 30, 1], ["minPriorMerged", "Min prior merged PRs", 1, 10, 1],
+  ["slaDays", "Churn SLA (days)", 1, 30, 1], ["minPriorMerged", "Min prior merged PRs", 1, 10, 1], ["maxPriorMerged", "Maintainer cutoff (merged PRs)", 5, 100, 5],
   ["bottleneckRatio", "Bottleneck ratio", 1, 4, 0.1], ["regressionRatio", "Regression ratio", 1, 5, 0.5],
   ["highScore", "High score cutoff", 50, 95, 5], ["watchScore", "Watchlist cutoff", 10, 60, 5],
 ];
@@ -31,7 +34,7 @@ export default function Home() {
   const [loading, setLoading] = useState<string[]>([]);
   const [cfg, setCfg] = useState<Config>(DEFAULTS);
   const [items, setItems] = useState<Record<string, Item>>({});
-  const [tab, setTab] = useState<Queue>("High");
+  const [tab, setTab] = useState<Tab>("High");
   const [sel, setSel] = useState<string | null>(null);
   const [repoFilter, setRepoFilter] = useState<string | null>(null);
   const [repoInput, setRepoInput] = useState("");
@@ -65,11 +68,13 @@ export default function Home() {
   const signals = useMemo(() => Object.values(data).flatMap((d) => detect(d, cfg)).sort((a, b) => b.score - a.score), [data, cfg]);
   const status = (id: string) => items[id]?.status || "open";
   const scoped = repoFilter ? signals.filter((s) => s.repo === repoFilter) : signals;
-  const count = (q: Queue) => scoped.filter((s) => s.queue === q).length;
-  const shown = scoped.filter((s) => s.queue === tab);
+  const count = (q: Queue) => scoped.filter((s) => s.queue === q && status(s.id) === "open").length;
+  const resolved = scoped.filter((s) => status(s.id) !== "open").sort((a, b) => ORDER.indexOf(status(a.id)) - ORDER.indexOf(status(b.id)));
+  const shown = tab === "Resolved" ? resolved : scoped.filter((s) => s.queue === tab && status(s.id) === "open");
   const cur = shown.find((s) => s.id === sel) || null;
   const st = cur ? items[cur.id] || { status: "open" as const } : null;
   const setItem = (id: string, p: Partial<Item>) => setItems((m) => ({ ...m, [id]: { ...(m[id] ?? { status: "open" as const }), ...p } }));
+  const finish = (id: string, s: "snoozed" | "overridden", title: string) => { setItem(id, { status: s }); setNote(`${s === "snoozed" ? "Snoozed" : "Overridden"}: ${title}. Moved to Resolved.`); setSel(null); };
   const awaiting = signals.filter((s) => s.queue !== "Noise" && status(s.id) === "open").length;
   const approved = signals.filter((s) => status(s.id) === "approved").length;
   const total = Math.max(signals.length, 1);
@@ -80,7 +85,7 @@ export default function Home() {
     const r = await fetch("/api/dispatch", { method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ webhookUrl: hook, text: st?.draft ?? cur.draft, id: cur.id, link: cur.link }) });
     const j = await r.json();
-    if (r.ok) { setItem(cur.id, { status: "approved" }); setMsg("Sent. Check your webhook."); } else setMsg(j.error || "Failed to send");
+    if (r.ok) { setItem(cur.id, { status: "approved" }); setNote(`Approved and sent: ${cur.title}. Moved to Resolved.`); setSel(null); setMsg(""); } else setMsg(j.error || "Failed to send");
   }
 
   return (<>
@@ -97,7 +102,7 @@ export default function Home() {
     <main className="wrap">
       <div className="kpis">
         <div className="kpi"><b>{signals.length}</b><span>Signals detected</span></div>
-        <div className="kpi k-high"><b>{signals.filter((s) => s.queue === "High").length}</b><span>High priority</span></div>
+        <div className="kpi k-high"><b>{signals.filter((s) => s.queue === "High" && status(s.id) === "open").length}</b><span>High priority (open)</span></div>
         <div className="kpi k-watch"><b>{awaiting}</b><span>Awaiting your review</span></div>
         <div className="kpi k-ok"><b>{approved}</b><span>Approved and sent</span></div>
       </div>
@@ -142,15 +147,16 @@ export default function Home() {
 
       <div className="grid">
         <div>
-          <div className="tabs">{(["High", "Watchlist", "Noise"] as Queue[]).map((q) => (
-            <button key={q} className={tab === q ? "on" : ""} onClick={() => { setTab(q); setSel(null); setMsg(""); }}>{q} ({count(q)})</button>))}</div>
-          {shown.length === 0 && <p className="muted">No signals in this queue. Loosen a threshold or analyze another repo.</p>}
-          {shown.map((s) => (
-            <button key={s.id} className={`item ${s.queue} ${sel === s.id ? "sel" : ""}`} onClick={() => { setSel(s.id); setMsg(""); }}>
+          <div className="tabs">{(["High", "Watchlist", "Noise", "Resolved"] as Tab[]).map((q) => (
+            <button key={q} className={tab === q ? "on" : ""} onClick={() => { setTab(q); setSel(null); setMsg(""); }}>{q} ({q === "Resolved" ? resolved.length : count(q)})</button>))}</div>
+          {shown.length === 0 && <p className="muted">{tab === "Resolved" ? "Nothing resolved yet. Approved, snoozed, and overridden signals appear here." : "No open signals in this queue. Loosen a threshold or analyze another repo."}</p>}
+          {tab === "Resolved" && resolved.length > 0 && <button onClick={() => { setItems({}); setSel(null); }}>Clear resolved history</button>}
+          {shown.map((s, i) => (
+            <div key={s.id}>{tab === "Resolved" && (i === 0 || status(shown[i - 1].id) !== status(s.id)) && <h2 className="grp">{GROUP[status(s.id)]}</h2>}<button className={`item ${s.queue} ${sel === s.id ? "sel" : ""}`} onClick={() => { setSel(s.id); setMsg(""); }}>
               <span className={`score ${s.queue}`}>{s.score}</span><span className="t">{s.title}</span><br />
               <span className="muted">{s.repo} | {TYPE[s.type]} | </span><span className={`status ${status(s.id)}`}>{status(s.id)}</span>
               <div className="bar"><i style={{ width: `${s.score}%`, background: COLOR[s.queue] }} /></div>
-            </button>))}
+            </button></div>))}
         </div>
 
         <div className="panel">
@@ -163,12 +169,12 @@ export default function Home() {
             <textarea value={st.draft ?? cur.draft} onChange={(e) => setItem(cur.id, { draft: e.target.value })} />
             <label className="muted" style={{ display: "block", marginTop: 12 }}>Send to (webhook URL, https only)</label>
             <input type="text" className="hookin" aria-label="Webhook URL" placeholder="https://webhook.site/your-id or a Slack webhook" value={hook} onChange={(e) => setHook(e.target.value)} />
-            <div className="row">
-              <button className="primary" disabled={!hook || st.status === "approved"} onClick={approve}>Approve and send</button>
-              <button onClick={() => setItem(cur.id, { status: "snoozed" })}>Snooze</button>
-              <button onClick={() => setItem(cur.id, { status: "overridden" })}>Override (false positive)</button>
-            </div>
-            {!hook && <p className="muted">Add a webhook URL above to enable sending.</p>}
+            {st.status === "open" ? (<div className="row">
+              <button className="primary" disabled={!hook} onClick={approve}>Approve and send</button>
+              <button onClick={() => finish(cur.id, "snoozed", cur.title)}>Snooze</button>
+              <button onClick={() => finish(cur.id, "overridden", cur.title)}>Override (false positive)</button>
+            </div>) : (<div className="row"><button onClick={() => { setItem(cur.id, { status: "open" }); setNote(`Reopened: ${cur.title}.`); setSel(null); }}>Reopen</button></div>)}
+            {!hook && st.status === "open" && <p className="muted">Add a webhook URL above to enable sending.</p>}
             {msg && <p className="muted">{msg}</p>}
           </>)}
         </div>
