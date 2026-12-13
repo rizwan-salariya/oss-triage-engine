@@ -1,27 +1,90 @@
-# Open-source triage engine
+# Open-Source Triage Engine
 
-Sense -> Detect -> Decide -> Draft -> Human approval. All logic is deterministic TypeScript (no runtime LLM calls).
+A closed-loop triage tool for open-source repositories. It pulls live data from GitHub and deps.dev, detects meaningful events with explicit rules, drafts a response, and **waits for a human to approve it** before anything is sent.
+
+- **Live app:** https://oss-triage-engine-rjnd-inky.vercel.app
+- **Repository:** https://github.com/rizwan-salariya/oss-triage-engine
+- **Architecture note:** [ARCHITECTURE.md](./ARCHITECTURE.md)
+
+All signal detection, scoring, and message drafting is deterministic TypeScript. **There are no LLM or AI API calls at runtime.** The same input data and thresholds always produce the same signals, scores, and drafts.
+
+## What it does
+
+The app follows five stages:
+
+| Stage | What happens |
+|---|---|
+| **Sense** | Fetches pull requests, bug issues, and releases from the GitHub REST API, plus stars, forks, and the OpenSSF Scorecard from deps.dev. Handles pagination, bots, missing timestamps, PR/issue separation, and rate limits. |
+| **Detect** | Applies three rule-based detectors with configurable thresholds: contributor churn, maintainer bottleneck, and post-release regression. |
+| **Decide** | Scores every signal from 0 to 100, routes it to High-Priority, Medium, or Low-Priority, and shows the exact math behind the score. |
+| **Draft** | Generates a ready-to-send message for each signal with metrics, UTC timestamps, and direct GitHub links. |
+| **Human control** | An operator inspects why each rule fired, tunes thresholds live, edits the draft, and chooses **Approve and send**, **Snooze**, or **Override**. Approve sends a real outbound webhook. |
+
+## Using the app
+
+1. Open the live app. Three repositories (`tiangolo/fastapi`, `ClickHouse/ClickHouse`, `langchain-ai/langchain`) load automatically.
+2. Type any public `owner/repo` into the box at the top and click **Analyze repo** to add it.
+3. The dashboard shows signal counts, a priority mix, signals by type and by repo, and PR activity. Click a repository card, or an entry under **Top open signals**, to open that repo's signal view.
+4. In the repo view, pick a queue (High-Priority, Medium, Low-Priority, or Closed) and optionally filter by signal type. Select a signal to see **why it fired**, with the exact metric math.
+5. Move the threshold sliders (in the left panel, or on the dashboard) to re-run detection instantly. No refetch is needed.
+6. Edit the drafted message if you like. Paste a webhook URL (for example from [webhook.site](https://webhook.site)) and click **Approve and send**. The message is delivered and the signal moves to **Closed**.
+7. **Snooze** and **Override (false positive)** also move a signal to Closed under their own headings. **Reopen** brings it back.
+
+Statuses and the webhook URL are saved in your browser (localStorage), so they survive a refresh.
 
 ## Run locally
-```
+
+Requirements: Node.js 20 or newer.
+
+```bash
+git clone https://github.com/rizwan-salariya/oss-triage-engine.git
+cd oss-triage-engine
 npm install
-cp .env.example .env.local   # add GITHUB_TOKEN
-npm run dev
+cp .env.example .env.local        # then edit .env.local
+npm run dev                       # http://localhost:3000
 ```
-Deploy: import the repo in Vercel and set `GITHUB_TOKEN`.
 
-## Architecture
-- `lib/github.ts` (Sense): fetches pulls, issues, releases from GitHub plus stars/Scorecard from deps.dev. Handles pagination (100/page, capped), bots (`type=Bot` or `[bot]` login), PRs inside `/issues` (`pull_request` field), missing timestamps, and rate limits (403/429 returns a readable error with reset time). Maintainer replies are only fetched for open PRs by repeat external contributors to save API calls.
-- `lib/detect.ts` (Detect, Decide, Draft): pure function `detect(data, config)`.
-  - Churn: open external non-draft PR, no maintainer comment/review, wait > SLA, prior merged PRs >= N. Score = 35 x min(wait/SLA, 2) + 6 x min(prior, 5).
-  - Bottleneck: median open-to-merge time over the last 30d vs the prior 90d, flagged if ratio > threshold (needs >= 5 PRs each). Score = min(100, 40 x ratio).
-  - Regression: bug-labelled issues in 7d after a release vs expected weekly rate, flagged if >= 3 and ratio >= threshold. Score = min(100, 30 x ratio + 2 x count).
-  - Queues: High >= 70, Watchlist >= 40, else Noise. Every signal stores its math string.
-- `app/page.tsx` (control plane): sliders re-run `detect` on cached data; messages are editable; Approve posts to `/api/dispatch`, which forwards to the webhook server-side (https only, private hosts blocked).
-- Human control: automation only filters and drafts. Nothing is dispatched without a click on Approve.
+`.env.local` needs one line:
 
-## Trade-offs and next steps
-- No database: statuses and the webhook URL live in localStorage (per browser). Next: Postgres/KV and an audit log.
-- Capped history (500 PRs, 300 issues) keeps requests fast but can truncate baselines on very busy repos.
-- Bug detection relies on a "bug" label. Next: title keywords and per-repo label mapping.
-- Scoring weights are hand-set. Next: calibrate against labelled historical cases.
+```
+GITHUB_TOKEN=your_github_token_here
+```
+
+Create a token at GitHub, Settings, Developer settings, Personal access tokens, Tokens (classic). **No scopes are needed** because only public data is read. A token raises the GitHub API limit from 60 to 5,000 requests per hour. Never commit `.env.local`; it is git-ignored.
+
+Production build check:
+
+```bash
+npm run build
+npm start
+```
+
+## Deploy
+
+The app is deployed on Vercel. To deploy your own copy:
+
+1. Push the repo to GitHub and import it at vercel.com (framework: Next.js).
+2. Add the environment variable `GITHUB_TOKEN`.
+3. Deploy. Every push to `main` redeploys automatically.
+
+## Project structure
+
+```
+app/
+  page.tsx                  Dashboard, repo view, threshold sliders, approval workflow (client)
+  layout.tsx, globals.css   Shell and styling (light and dark themes)
+  api/analyze/route.ts      GET /api/analyze?repo=owner/name  (fetch + 5-minute cache)
+  api/dispatch/route.ts     POST /api/dispatch                (outbound webhook)
+lib/
+  config.ts                 Default thresholds (single source of truth)
+  github.ts                 Data ingestion and normalization
+  detect.ts                 Signal detection, scoring, routing, message drafting (pure functions)
+```
+
+## Tech stack
+
+Next.js 16 (App Router), React 19, TypeScript. No database and no UI library; charts are plain inline SVG. Built with AI coding assistance, which the brief allows; the application itself makes no AI calls.
+
+## Known limitations
+
+See "Trade-offs and next steps" in [ARCHITECTURE.md](./ARCHITECTURE.md). In short: statuses live in the browser rather than a database, history is sampled rather than complete, and bug detection relies on the `bug` label.
