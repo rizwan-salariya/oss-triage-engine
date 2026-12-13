@@ -89,3 +89,20 @@ body{background:radial-gradient(1100px 480px at 88% -8%,color-mix(in srgb,var(--
 .wsbody{max-width:1760px;padding:18px clamp(16px,3vw,56px) 40px;grid-template-columns:clamp(260px,18vw,340px) minmax(0,1fr)}
 .wsmain{grid-template-columns:minmax(300px,1fr) minmax(0,1.5fr)}
 @media(max-width:1000px){.wsmain{grid-template-columns:1fr}}@media(max-width:760px){.wsbody{grid-template-columns:1fr}}
+
+/* ---- v10: stable layout, add-repo dialog ---- */
+.dash{grid-template-columns:minmax(0,7fr) minmax(300px,3fr);grid-template-rows:auto 1fr;grid-template-areas:"main side" "reps side";align-items:start}
+.dl{grid-area:main}.dr{grid-area:side}.dreps{grid-area:reps;align-self:start}
+@media(max-width:1100px){.dash{grid-template-columns:1fr;grid-template-rows:auto;grid-template-areas:"main" "side" "reps"}}
+.dreps h2.sec{margin-top:6px}
+.dr .panel:nth-child(3)>h2::before{background:var(--c2)}
+.guide{list-style:none;margin:0 0 8px;padding:0;display:grid;gap:8px;font-size:13px;color:var(--muted)}.guide .tchip{display:inline-block;margin-bottom:2px}
+.repo{background:var(--panel);border:1px solid var(--line);border-top:3px solid var(--rc,var(--c1))}
+.repomain{all:unset;display:block;width:100%;box-sizing:border-box;cursor:pointer;color:var(--ink)}.repomain:focus-visible{outline:2px solid var(--accent);outline-offset:6px;border-radius:6px}
+.repoact{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:10px;padding-top:10px;border-top:1px solid var(--line)}.repoact button{padding:3px 10px;font-size:12px}
+.badge{font-size:11px;padding:1px 8px;border-radius:10px;border:1px solid var(--line);color:var(--muted);margin-right:auto}.badge.Saved{color:var(--c6);border-color:var(--c6)}.badge.Session{color:var(--c5);border-color:var(--c5)}
+.modal-back{position:fixed;inset:0;z-index:100;background:rgba(15,10,30,.62);display:grid;place-items:center;padding:16px}
+.modal{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:20px;max-width:460px;width:100%;box-shadow:0 20px 60px rgba(0,0,0,.45)}
+.modal h2{font-size:18px;margin:0 0 6px;word-break:break-all}.modal h2::before{display:none}
+.choices{display:grid;gap:10px;margin:14px 0}.choice{display:grid;gap:2px;text-align:left;padding:12px 14px;border-radius:10px}.choice span{font-size:13px;color:var(--muted)}
+.choice.primary{border-color:var(--accent);background:color-mix(in srgb,var(--accent) 14%,var(--panel))}

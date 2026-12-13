@@ -13,6 +13,7 @@ const COLOR: Record<Queue, string> = { High: "var(--high)", Watchlist: "var(--wa
 const TYPE: Record<string, string> = { churn: "Contributor churn", bottleneck: "Bottleneck", regression: "Regression" };
 const GROUP: Record<string, string> = { approved: "Approved and sent", snoozed: "Snoozed", overridden: "Overridden (false positives)" };
 const ORDER = ["approved", "snoozed", "overridden"];
+const REPO_RE = /^[\w.-]+\/[\w.-]+$/;
 const TCOLOR: Record<string, string> = { churn: "var(--c3)", bottleneck: "var(--c2)", regression: "var(--c4)" };
 const RCOL = ["var(--c1)", "var(--c2)", "var(--c3)", "var(--c4)", "var(--c5)"];
 const cv = (o: Record<string, string>) => o as CSSProperties;
@@ -75,22 +76,29 @@ export default function Home() {
   const [msg, setMsg] = useState("");
   const [note, setNote] = useState("");
   const [flash, setFlash] = useState("");
+  const [saved, setSaved] = useState<string[]>([]);
+  const [session, setSession] = useState<string[]>([]);
+  const [pending, setPending] = useState<string | null>(null);
   const [dark, setDark] = useState(false);
 
   async function load(repo: string) {
     setLoading((l) => [...l, repo]);
+    let ok = true;
     try {
       const r = await fetch(`/api/analyze?repo=${encodeURIComponent(repo)}`);
       const j = await r.json();
       if (!r.ok) throw new Error(j.error);
       setData((d) => ({ ...d, [repo]: j })); setErrors((e) => { const n = { ...e }; delete n[repo]; return n; });
       setNote(`Analyzed ${repo}: ${detect(j, cfg).length} signals found at the current thresholds.`);
-    } catch (e: any) { setErrors((x) => ({ ...x, [repo]: e.message })); }
+    } catch (e: any) { setErrors((x) => ({ ...x, [repo]: e.message })); ok = false; }
     setLoading((l) => l.filter((x) => x !== repo));
+    return ok;
   }
   useEffect(() => {
     try { setItems(JSON.parse(localStorage.getItem("items") || "{}")); setHook(localStorage.getItem("hook") || ""); } catch {}
-    PRELOAD.forEach(load);
+    let sv: string[] = [];
+    try { sv = (JSON.parse(localStorage.getItem("savedRepos") || "[]") as string[]).filter((r) => REPO_RE.test(r)); setSaved(sv); } catch {}
+    [...PRELOAD, ...sv.filter((r) => !PRELOAD.includes(r))].forEach(load);
   }, []);
   useEffect(() => { try { localStorage.setItem("items", JSON.stringify(items)); } catch {} }, [items]);
   useEffect(() => { try { localStorage.setItem("hook", hook); } catch {} }, [hook]);
@@ -101,7 +109,7 @@ export default function Home() {
   const openWs = (repo: string, q: Tab = "High", id: string | null = null) => { setOpenRepo(repo); setTab(q); setSel(id); setTypeFilter(null); setMsg(""); setFlash(""); };
   const closeWs = () => { setOpenRepo(null); setSel(null); setTypeFilter(null); setMsg(""); };
   useEffect(() => {
-    const k = (e: KeyboardEvent) => { if (e.key === "Escape") closeWs(); };
+    const k = (e: KeyboardEvent) => { if (e.key === "Escape") { setPending(null); closeWs(); } };
     window.addEventListener("keydown", k); document.body.style.overflow = openRepo ? "hidden" : "";
     return () => window.removeEventListener("keydown", k);
   }, [openRepo]);
@@ -120,7 +128,30 @@ export default function Home() {
   const openSigs = signals.filter((s) => status(s.id) === "open");
   const closedCount = signals.length - openSigs.length;
   const wk = wkLabels();
+  const repoList = [...PRELOAD, ...saved.filter((r) => !PRELOAD.includes(r)), ...session.filter((r) => !PRELOAD.includes(r) && !saved.includes(r))];
+  const ordered = repoList.map((r) => data[r]).filter((x): x is Data => !!x);
+  const kindOf = (r: string) => (PRELOAD.includes(r) ? "Default" : saved.includes(r) ? "Saved" : "Session");
   const week = Object.values(data).reduce<number[]>((a, d) => weekly(d).map((x, i) => x + a[i]), Array(8).fill(0));
+
+  const persist = (list: string[]) => { setSaved(list); try { localStorage.setItem("savedRepos", JSON.stringify(list)); } catch {} };
+  const submitRepo = () => {
+    const r = repoInput.trim().replace(/^https?:\/\/github\.com\//i, "").replace(/\/+$/, "");
+    if (!r) return;
+    setRepoInput("");
+    if (!REPO_RE.test(r) || repoList.some((x) => x.toLowerCase() === r.toLowerCase())) { load(r); return; }
+    setPending(r);
+  };
+  const addRepo = (mode: "session" | "permanent") => {
+    if (!pending) return;
+    const r = pending; setPending(null);
+    if (mode === "permanent") persist([...saved, r]); else setSession((l) => [...l, r]);
+    load(r).then((ok) => { if (!ok) { if (mode === "permanent") persist(saved); else setSession((l) => l.filter((x) => x !== r)); } });
+  };
+  const pinRepo = (r: string) => { setSession((l) => l.filter((x) => x !== r)); persist([...saved, r]); setFlash(`Saved ${r} permanently in this browser.`); };
+  const removeRepo = (r: string) => {
+    persist(saved.filter((x) => x !== r)); setSession((l) => l.filter((x) => x !== r));
+    setData((d) => { const n = { ...d }; delete n[r]; return n; }); if (openRepo === r) closeWs(); setFlash(`Removed ${r}.`);
+  };
 
   async function approve() {
     if (!cur) return;
@@ -167,14 +198,14 @@ export default function Home() {
         <p>Detects contributor churn, review bottlenecks, and post-release regressions. Nothing is sent until you approve it.</p></div>{themeBtn}</div>
       <div className="tools">
         <input type="text" aria-label="Repository" placeholder="Analyze a repo: owner/repo" value={repoInput} onChange={(e) => setRepoInput(e.target.value)}
-          onKeyDown={(e) => { if (e.key === "Enter" && repoInput.trim()) { load(repoInput.trim()); setRepoInput(""); } }} />
-        <button className="go" onClick={() => { if (repoInput.trim()) { load(repoInput.trim()); setRepoInput(""); } }}>Analyze repo</button>
+          onKeyDown={(e) => { if (e.key === "Enter") submitRepo(); }} />
+        <button className="go" onClick={submitRepo}>Analyze repo</button>
       </div>
     </div></header>
 
     <main className="wrap">
       <div className="kpis">
-        <div className="kpi" style={cv({ "--k": "var(--c1)" })}><b>{Object.keys(data).length}</b><span>Repos monitored</span></div>
+        <div className="kpi" style={cv({ "--k": "var(--c1)" })}><b>{ordered.length}</b><span>Repos monitored</span></div>
         <div className="kpi" style={cv({ "--k": "var(--c4)" })}><b>{signals.length}</b><span>Signals detected</span></div>
         <div className="kpi" style={cv({ "--k": "var(--high)" })}><b>{openSigs.filter((s) => s.queue === "High").length}</b><span>High-Priority (open)</span></div>
         <div className="kpi" style={cv({ "--k": "var(--watch)" })}><b>{openSigs.filter((s) => s.queue !== "Noise").length}</b><span>Awaiting your review</span></div>
@@ -189,7 +220,7 @@ export default function Home() {
               <Donut total={signals.length} parts={QUEUES.map((q) => ({ v: signals.filter((s) => s.queue === q).length, c: COLOR[q] }))} />
               <div className="legend">{QUEUES.map((q) => <span key={q}><span className="dot" style={{ background: COLOR[q] }} />{LABEL[q]}: {signals.filter((s) => s.queue === q).length}</span>)}</div></div></div>
             <div className="panel"><h2>Signals by type</h2><HBars rows={Object.keys(TYPE).map((t) => ({ label: TYPE[t], v: signals.filter((s) => s.type === t).length, c: TCOLOR[t] }))} /></div>
-            <div className="panel"><h2>Signals by repo</h2><HBars rows={Object.values(data).map((x, i) => ({ label: x.repo, v: signals.filter((s) => s.repo === x.repo).length, c: RCOL[i % RCOL.length] }))} /></div>
+            <div className="panel"><h2>Signals by repo</h2><HBars rows={ordered.map((x, i) => ({ label: x.repo, v: signals.filter((s) => s.repo === x.repo).length, c: RCOL[i % RCOL.length] }))} /></div>
           </div>
           <div className="panel"><h2>PR activity across repos</h2>
             <p className="muted">Each bar is the number of PRs opened in the 7 days ending on the date shown (sample: latest 500 PRs per repo).</p>
@@ -202,20 +233,34 @@ export default function Home() {
             {openSigs.slice(0, 4).map((s) => (<button key={s.id} className={`item ${s.queue}`} onClick={() => openWs(s.repo, s.queue, s.id)}>
               <span className={`score ${s.queue}`}>{s.score}</span><span className="t">{s.title}</span><br />
               <span className="tchip" style={cv({ "--tc": TCOLOR[s.type] })}>{TYPE[s.type]}</span><span className="muted">{s.repo}</span></button>))}</div>
+          <div className="panel"><h2>How signals are scored</h2>
+            <ul className="guide">
+              <li><span className="tchip" style={cv({ "--tc": TCOLOR.churn })}>Contributor churn</span>Repeat contributor's PR unanswered for more than {cfg.slaDays} days.</li>
+              <li><span className="tchip" style={cv({ "--tc": TCOLOR.bottleneck })}>Bottleneck</span>Median merge time at least {cfg.bottleneckRatio}x the previous baseline.</li>
+              <li><span className="tchip" style={cv({ "--tc": TCOLOR.regression })}>Regression</span>Bug issues after a release reach {cfg.regressionRatio}x the normal rate.</li>
+            </ul>
+            <p className="muted">High-Priority: score {cfg.highScore}+. Medium: {cfg.watchScore}+. Otherwise Low-Priority.</p></div>
         </aside>
+        <section className="dreps">
+          <h2 className="sec">Repositories</h2>
+          <div className="repos">{ordered.map((x, i) => {
+            const mine = signals.filter((s) => s.repo === x.repo), rc = RCOL[i % RCOL.length], kind = kindOf(x.repo);
+            return (<div key={x.repo} className="repo" style={cv({ "--rc": rc })}>
+              <button className="repomain" onClick={() => openWs(x.repo)}>
+                <h3>{x.repo}</h3>
+                <div className="stats"><span><b>{mine.length}</b> signals</span><span><b>{x.prs.length}</b> PRs</span>{x.health && <span><b>{x.health.stars.toLocaleString()}</b> stars</span>}</div>
+                {x.health?.scorecard != null && (<><span className="muted">OpenSSF Scorecard {x.health.scorecard}/10</span><div className="meter"><i style={{ width: `${x.health.scorecard * 10}%`, background: scoreColor(x.health.scorecard) }} /></div></>)}
+                <span className="muted">PRs opened per week</span>
+                <BarChart v={weekly(x)} labels={wk} small color={rc} />
+                <div className="chips">{Object.keys(TYPE).map((t) => { const n = mine.filter((s) => s.type === t).length; return n ? <span key={t} className="tchip" style={cv({ "--tc": TCOLOR[t] })}>{TYPE[t]} {n}</span> : null; })}</div>
+                <span className="cta">Open signals view</span></button>
+              <div className="repoact"><span className={`badge ${kind}`}>{kind}</span>
+                {kind === "Session" && <button onClick={() => pinRepo(x.repo)}>Save permanently</button>}
+                {kind !== "Default" && <button onClick={() => removeRepo(x.repo)}>Remove</button>}</div>
+            </div>);
+          })}</div>
+        </section>
       </div>
-      <h2 className="sec">Repositories</h2>
-      <div className="repos">{Object.values(data).map((x, i) => {
-        const mine = signals.filter((s) => s.repo === x.repo), rc = RCOL[i % RCOL.length];
-        return (<button key={x.repo} className="repo" style={cv({ "--rc": rc })} onClick={() => openWs(x.repo)}>
-          <h3>{x.repo}</h3>
-          <div className="stats"><span><b>{mine.length}</b> signals</span><span><b>{x.prs.length}</b> PRs</span>{x.health && <span><b>{x.health.stars.toLocaleString()}</b> stars</span>}</div>
-          {x.health?.scorecard != null && (<><span className="muted">OpenSSF Scorecard {x.health.scorecard}/10</span><div className="meter"><i style={{ width: `${x.health.scorecard * 10}%`, background: scoreColor(x.health.scorecard) }} /></div></>)}
-          <span className="muted">PRs opened per week</span>
-          <BarChart v={weekly(x)} labels={wk} small color={rc} />
-          <div className="chips">{Object.keys(TYPE).map((t) => { const n = mine.filter((s) => s.type === t).length; return n ? <span key={t} className="tchip" style={cv({ "--tc": TCOLOR[t] })}>{TYPE[t]} {n}</span> : null; })}</div>
-          <span className="cta">Open signals view</span></button>);
-      })}</div>
     </main>
 
     {d && (<div className="ws" role="dialog" aria-label={`${d.repo} signals`}>
@@ -245,5 +290,14 @@ export default function Home() {
         </section>
       </div>
     </div>)}
+    {pending && (<div className="modal-back" onClick={() => setPending(null)}><div className="modal" role="dialog" aria-modal="true" aria-label="Add repository" onClick={(e) => e.stopPropagation()}>
+      <h2>Add {pending}?</h2>
+      <p className="muted">Choose how long to keep this repository on your dashboard.</p>
+      <div className="choices">
+        <button className="choice" onClick={() => addRepo("session")}><b>Add temporarily</b><span>Only for this session. It disappears when you refresh or close the tab.</span></button>
+        <button className="choice primary" onClick={() => addRepo("permanent")}><b>Add permanently</b><span>Saved in this browser, so it loads automatically every time you open the app.</span></button>
+      </div>
+      <div className="row"><button onClick={() => setPending(null)}>Cancel</button></div>
+    </div></div>)}
   </>);
 }
